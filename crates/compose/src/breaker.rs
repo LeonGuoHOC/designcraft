@@ -406,7 +406,14 @@ pub(crate) fn hang_right(g: &Glyph, sp: &Spacing) -> f64 {
 }
 
 fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
-    g.cjk_hang.max(hang_right(g, sp)) - g.moji.end
+    g.cjk_hang.max(hang_right(g, sp)) - g.moji.end + if sp.justify { 0.0 } else { trailing_space(g) }
+}
+
+/// The tracking (and kerning) after the last glyph on a line: InDesign doesn't count it when it
+/// fits a ragged line, so a tracked word as wide as its frame stays on one line. Justified lines
+/// keep counting it (the justifier would squeeze the letters to make room).
+fn trailing_space(g: &Glyph) -> f64 {
+    if g.is_space() || g.moji.active || is_cjk(g.ch) || g.moji.body <= 0.0 { 0.0 } else { (g.adv - g.moji.body).max(0.0) }
 }
 
 /// May a line break after the dot at glyph `i`, as in a web address? It takes three letters right
@@ -704,7 +711,7 @@ fn overlong_words(items: &[Item], ig: &[usize], glyphs: &[Glyph], measure: f64) 
             Kind::Penalty if it.p >= INF => {}
             Kind::Glue | Kind::Penalty => {
                 if let Some((a, b)) = seg.take()
-                    && w > measure + FIT_EPS
+                    && w - it.hang > measure + FIT_EPS
                 {
                     let marks = out.get_or_insert_with(|| vec![false; glyphs.len()]);
                     for i in a..b {
