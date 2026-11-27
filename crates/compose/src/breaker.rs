@@ -363,6 +363,13 @@ fn right_hang(g: &Glyph, sp: &Spacing) -> f64 {
 /// The tracking (and kerning) after the last glyph on a line: InDesign doesn't count it when it
 /// fits a ragged line, so a tracked word as wide as its frame stays on one line. Justified lines
 /// keep counting it (the justifier would squeeze the letters to make room).
+fn dot_break(glyphs: &[Glyph], i: usize) -> bool {
+    glyphs[i].ch == '.'
+        && i > 0
+        && glyphs[i - 1].ch.is_alphabetic()
+        && glyphs.get(i + 1).is_some_and(|n| n.ch.is_alphabetic() && !is_cjk(n.ch))
+}
+
 fn trailing_space(g: &Glyph) -> f64 {
     if g.is_space() || g.moji.active || is_cjk(g.ch) || g.moji.body <= 0.0 { 0.0 } else { (g.adv - g.moji.body).max(0.0) }
 }
@@ -497,7 +504,7 @@ fn items(glyphs: &[Glyph], hyph_after: &[bool], emergency_after: &[bool], sp: &S
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
                 push_inword(&mut it, &mut ig, p, i + 1, sp);
-            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp)) {
+            } else if matches!(g.ch, '\u{2013}' | '\u{2014}' | '/') || dot_break(glyphs, i) || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp)) {
                 let mut p = Item::penalty(0.0, 0.0, false);
                 p.hang = right_hang(g, sp);
                 p.edge_elastic = crate::mojikumi::end_elastic(g, sp.justify, !sp.push_out_only());
@@ -1025,6 +1032,7 @@ pub fn greedy(
                         }
                     }
                 } else if matches!(g.ch, '-' | '\u{2010}' | '\u{2013}' | '\u{2014}' | '/')
+                    || dot_break(glyphs, i)
                     || g.break_after.unwrap_or_else(|| cjk_break(g, &glyphs[i + 1], sp))
                 {
                     last_ok = Some((i + 1, false));
