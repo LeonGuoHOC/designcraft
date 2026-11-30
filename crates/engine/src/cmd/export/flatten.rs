@@ -164,23 +164,48 @@ fn effects_image(
     raster_effects(it) && !threaded(d, it) && !skip.contains_key(&it.id)
 }
 
-/// The names of placed images too large to decode in the objects [`rasterize_effects`] draws. The
-/// PDF writer reports such an image it draws itself; inside an effects image it would go unsaid.
-pub(super) fn undecodable_in_effects(
+/// Warnings for placed images too large to decode in full in the objects [`rasterize_effects`]
+/// draws: drawn from a reduced copy (its size and resolution named), or not at all. The PDF writer
+/// reports an image it draws itself; inside an effects image it would go unsaid.
+pub(super) fn effects_image_warnings(
     d: &designcraft_doc::Document,
     skip: &std::collections::HashMap<designcraft_doc::ItemId, designcraft_pdf::ShadowMask>,
 ) -> Vec<String> {
-    let mut names = std::collections::BTreeSet::new();
-    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| !it.hidden && effects_image(d, skip, it)) {
-        it.walk(&mut |x| {
-            if let Some(a) = x.graphic().and_then(|g| d.assets.get(&g.asset))
-                && a.data.load().is_ok_and(|b| designcraft_images::too_large_to_decode(&b))
-            {
-                names.insert(a.name.clone());
-            }
-        });
+    fn visit(
+        d: &designcraft_doc::Document,
+        it: &designcraft_doc::Item,
+        parent: designcraft_geom::Affine,
+        out: &mut std::collections::BTreeMap<String, String>,
+    ) {
+        let xf = parent * it.xf;
+        if let Some(g) = it.graphic()
+            && let Some(a) = d.assets.get(&g.asset)
+            && !out.contains_key(&a.name)
+            && let Ok(bytes) = a.data.load()
+            && designcraft_images::too_large_to_decode(&bytes)
+        {
+            let copy = (1..=designcraft_images::MAX_REDUCED_SHRINK).find_map(|s| designcraft_images::reduced_estimate(&bytes, s));
+            let shown = (xf * g.xf).transform_rect_bbox(designcraft_geom::Rect::new(0.0, 0.0, g.size.0, g.size.1)).width();
+            let line = match copy {
+                Some((w, h, _)) if shown > 0.0 => format!(
+                    "image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy ({:.0} ppi)",
+                    a.name,
+                    f64::from(w) / (shown / 72.0)
+                ),
+                Some((w, h, _)) => format!("image `{}` is too large to decode in full and was drawn from a {w} x {h} px copy", a.name),
+                None => format!("image `{}` could not be decoded and was skipped", a.name),
+            };
+            out.insert(a.name.clone(), line);
+        }
+        for c in it.children() {
+            visit(d, c, xf, out);
+        }
     }
-    names.into_iter().collect()
+    let mut out = std::collections::BTreeMap::new();
+    for it in d.spreads.iter().flat_map(|sp| sp.items.iter()).filter(|it| !it.hidden && effects_image(d, skip, it)) {
+        visit(d, it, designcraft_geom::Affine::IDENTITY, &mut out);
+    }
+    out.into_values().collect()
 }
 
 /// A drop shadow is the object's only soft effect, and the PDF writer draws its shadow itself

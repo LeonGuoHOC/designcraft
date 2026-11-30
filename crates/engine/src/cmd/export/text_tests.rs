@@ -437,6 +437,71 @@ fn an_undecodable_picture_in_a_shadowed_frame_is_reported() {
     assert!(warnings.contains("image `huge.png` could not be decoded"), "{warnings}");
 }
 
+/// A 1-bit gray PNG of `side` x `side`: black and transparent (`tRNS`) on the left half, white on
+/// the right. Small, though it expands past the full decode's budget.
+fn half_clear_png(side: u32) -> Vec<u8> {
+    use std::io::Write;
+    let chunk = |out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend(kind);
+        out.extend(data);
+        out.extend(crc.sum().to_be_bytes());
+    };
+    let bytes = side.div_ceil(8) as usize;
+    let mut row = vec![0u8; 1 + bytes];
+    row[1 + bytes / 2..].fill(0xFF);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    for _ in 0..side {
+        z.write_all(&row).unwrap();
+    }
+    let mut ihdr = [side.to_be_bytes(), side.to_be_bytes()].concat();
+    ihdr.extend([1, 0, 0, 0, 0]);
+    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+    chunk(&mut png, b"IHDR", &ihdr);
+    chunk(&mut png, b"tRNS", &[0, 0]);
+    chunk(&mut png, b"IDAT", &z.finish().unwrap());
+    chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+/// A placed PNG too large to decode in full, in an object drawn as an effects image, is drawn from
+/// a reduced copy: the shadow follows its transparency, and the export names the copy.
+#[test]
+fn an_oversized_png_in_a_shadowed_frame_is_drawn_from_a_reduced_copy() {
+    let mut s = Session::new();
+    s.execute("file.new", &json!({})).unwrap();
+    let png = designcraft_render::Rendered { width: 4, height: 4, pixels: vec![255; 64] }.to_png();
+    let f = s.execute("frame.create", &json!({"rect": [72, 72, 272, 272]})).unwrap()["id"].as_u64().unwrap();
+    s.execute("file.place", &json!({"base64": super::super::file::base64_encode(&png), "name": "huge.png", "frame": f})).unwrap();
+    s.execute("object.dropShadow", &json!({"ids": [f], "on": true, "distance": 0, "size": 6, "opacity": 1})).unwrap();
+    let d = std::sync::Arc::make_mut(&mut s.doc_mut().unwrap().doc);
+    let aid = d.item(designcraft_doc::ItemId(f)).unwrap().graphic().unwrap().asset;
+    std::sync::Arc::make_mut(d.assets.get_mut(&aid).unwrap()).data = designcraft_doc::AssetData::embedded(half_clear_png(16_400));
+
+    let d = &s.doc().unwrap().doc;
+    let (fx, n) = super::rasterize_effects(d, &s.cache, &Default::default());
+    assert_eq!(n, 1);
+    let fx = fx.unwrap();
+    let it = fx.spreads[0].items.iter().find(|it| it.graphic().is_some()).unwrap();
+    let g = it.graphic().unwrap();
+    let img = designcraft_images::decode_rgba(fx.assets[&g.asset].data.embedded_bytes().unwrap()).unwrap();
+    let to_px = (it.xf * g.xf).inverse();
+    let alpha = |x: f64, y: f64| {
+        let p = to_px * designcraft_geom::Point::new(x, y);
+        img.get_pixel(p.x as u32, p.y as u32)[3]
+    };
+    assert_eq!(alpha(120.0, 172.0), 0, "no shadow under the clear half");
+    assert_eq!(alpha(230.0, 172.0), 255, "the white half is drawn");
+
+    let r = s.execute("file.exportPdf", &json!({})).unwrap();
+    let warnings = r["warnings"].to_string();
+    assert!(warnings.contains("huge.png") && warnings.contains("8200 x 8200 px") && warnings.contains("ppi"), "{warnings}");
+    assert!(!warnings.contains("could not be decoded"), "{warnings}");
+}
+
 #[test]
 fn export_story_as_text_and_rtf() {
     let mut s = Session::new();
