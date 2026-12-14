@@ -7344,7 +7344,8 @@ fn vertical_justify(
         // `space`: the room under the bottom of the text.
         let inside = f.vertical || note_top <= f.area.y1;
         let space = if inside { limit - ink_bottom } else { limit - last_baseline };
-        let last_inside = !inside && f.opts.vertical_justification != VerticalJustification::Center;
+        // InDesign hangs the last line's descenders below the bottom inset with Bottom and Justify too.
+        let last_inside = false;
         let bare = f.outline.as_ref().filter(|_| last_inside).map(|o| o.without_inset());
         // Center and Bottom move the lines together: the nearest text wrap under them is the
         // bottom of the room they move down into, so the room is the least any line has before a
